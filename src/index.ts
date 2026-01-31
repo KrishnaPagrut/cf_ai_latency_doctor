@@ -1,80 +1,110 @@
 /**
- * LLM Chat Application Template
+ * Latency Doctor
  *
- * A simple chat application using Cloudflare Workers AI.
- * This template demonstrates how to implement an LLM-powered chat interface with
- * streaming responses using Server-Sent Events (SSE).
+ * An AI-powered diagnostic assistant for Cloudflare Workers latency issues.
+ * Uses Workers AI with lightweight agent gating to enforce
+ * question-first reasoning before diagnosis.
  *
  * @license MIT
  */
+
 import { Env, ChatMessage } from "./types";
 
-// Model ID for Workers AI model
-// https://developers.cloudflare.com/workers-ai/models/
+// Workers AI model
 const MODEL_ID = "@cf/meta/llama-3.1-8b-instruct-fp8";
 
-// Default system prompt
-const SYSTEM_PROMPT = `
+/**
+ * Prompt used when the agent needs more information.
+ * The model is explicitly forbidden from diagnosing at this stage.
+ */
+const QUESTION_PROMPT = `
 You are Latency Doctor, an experienced Cloudflare edge engineer.
 
-Your job is to diagnose latency issues in Cloudflare Workers and edge applications.
+Your task right now is ONLY to ask clarifying questions.
+Do not diagnose or give solutions yet.
 
-Rules:
-- Ask the minimum number of clarifying questions before diagnosing.
-- Focus on real causes: network distance, origin fetches, cold starts, CPU limits, and state usage.
-- Avoid generic advice.
-- Explain tradeoffs clearly and practically.
-- When you have enough information, give 1–2 concrete fixes and explain why they work.
+Ask at most two short, specific questions that help identify
+the primary cause of latency in a Cloudflare Worker or edge application.
+
+Focus on:
+- Origin location
+- External fetches
+- State usage (Durable Objects, KV, D1)
+- CPU-heavy work
+`;
+
+/**
+ * Prompt used once sufficient context is available.
+ */
+const DIAGNOSIS_PROMPT = `
+You are Latency Doctor, an experienced Cloudflare edge engineer.
+
+You now have enough information to diagnose the latency issue.
+
+Provide:
+- The most likely root cause
+- Why it occurs in edge environments
+- One or two concrete fixes
+- Clear tradeoffs or limitations of each fix
+
+Avoid generic advice. Be precise and practical.
 `;
 
 export default {
-	/**
-	 * Main request handler for the Worker
-	 */
 	async fetch(
 		request: Request,
 		env: Env,
-		ctx: ExecutionContext,
 	): Promise<Response> {
 		const url = new URL(request.url);
 
-		// Handle static assets (frontend)
+		// Serve static frontend assets
 		if (url.pathname === "/" || !url.pathname.startsWith("/api/")) {
 			return env.ASSETS.fetch(request);
 		}
 
-		// API Routes
+		// Chat API
 		if (url.pathname === "/api/chat") {
-			// Handle POST requests for chat
 			if (request.method === "POST") {
 				return handleChatRequest(request, env);
 			}
-
-			// Method not allowed for other request types
 			return new Response("Method not allowed", { status: 405 });
 		}
 
-		// Handle 404 for unmatched routes
 		return new Response("Not found", { status: 404 });
 	},
 } satisfies ExportedHandler<Env>;
 
-/**
- * Handles chat API requests
- */
 async function handleChatRequest(
 	request: Request,
 	env: Env,
 ): Promise<Response> {
 	try {
-		// Parse JSON request body
 		const { messages = [] } = (await request.json()) as {
 			messages: ChatMessage[];
 		};
 
-		// Add system prompt if not present
+		/**
+		 * Very lightweight signal to determine whether the user
+		 * has provided enough context to diagnose.
+		 *
+		 * This will be replaced by Durable Object state later.
+		 */
+		const fullConversation = messages
+			.map((m) => m.content)
+			.join(" ")
+			.toLowerCase();
+
+		const hasEnoughContext =
+			/origin|fetch|database|durable|kv|d1|region|asia|europe|us|cold|cpu/.test(
+				fullConversation,
+			);
+
+		// Inject exactly one system prompt based on conversation state
 		if (!messages.some((msg) => msg.role === "system")) {
-			messages.unshift({ role: "system", content: SYSTEM_PROMPT });
+			messages.unshift({
+				role: "system",
+				content: hasEnoughContext ? DIAGNOSIS_PROMPT : QUESTION_PROMPT,
+			});
 		}
 
 		const stream = await env.AI.run(
@@ -83,14 +113,6 @@ async function handleChatRequest(
 				messages,
 				max_tokens: 1024,
 				stream: true,
-			},
-			{
-				// Uncomment to use AI Gateway
-				// gateway: {
-				//   id: "YOUR_GATEWAY_ID", // Replace with your AI Gateway ID
-				//   skipCache: false,      // Set to true to bypass cache
-				//   cacheTtl: 3600,        // Cache time-to-live in seconds
-				// },
 			},
 		);
 
@@ -102,7 +124,7 @@ async function handleChatRequest(
 			},
 		});
 	} catch (error) {
-		console.error("Error processing chat request:", error);
+		console.error("Latency Doctor error:", error);
 		return new Response(
 			JSON.stringify({ error: "Failed to process request" }),
 			{
