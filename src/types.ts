@@ -12,6 +12,11 @@ export interface Env {
 	 * Binding for static assets.
 	 */
 	ASSETS: { fetch: (request: Request) => Promise<Response> };
+
+	/**
+	 * Durable Object namespace for per-session latency diagnosis.
+	 */
+	LATENCY_SESSION: DurableObjectNamespace;
 }
 
 /**
