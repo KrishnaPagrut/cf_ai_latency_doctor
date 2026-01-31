@@ -32,10 +32,10 @@
 	},
 
 	"migrations": [
-		{
-			"tag": "v1",
-			"new_classes": ["LatencySession"]
-		}
+	{
+		"tag": "v1",
+		"new_sqlite_classes": ["LatencySession"]
+	}
 	],
 
 	"upload_source_maps": true
